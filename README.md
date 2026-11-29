@@ -4,7 +4,7 @@
 
 <p align="center">
   <b>Real-time chat with no backend. The browser is the client; a broker is the wire.</b><br>
-  <sub>Pick a username and talk. No account, no install, no server code, no database. Everything rides on MQTT over secure WebSockets.</sub>
+  <sub>Pick a username and talk. No account, no install, no database, and no backend beyond two small functions. Everything rides on MQTT over secure WebSockets.</sub>
 </p>
 
 <p align="center">
@@ -22,7 +22,7 @@
 
 <table>
   <tr>
-    <td><sub>SERVER CODE</sub><br><b>None</b></td>
+    <td><sub>SERVER CODE</sub><br><b>Two small functions</b></td>
     <td><sub>DATABASE</sub><br><b>None</b></td>
     <td><sub>TRANSPORT</sub><br><b>MQTT over WSS</b></td>
     <td><sub>IDENTITY</sub><br><b>Your username</b></td>
@@ -36,7 +36,7 @@
 
 ## Overview
 
-Echo is a chat app that needs no backend at all. Pick a username and start talking: a group room, direct messages, voice notes, files and reactions, with no account and no server of its own.
+Echo is a chat app with no backend of its own. Pick a username and start talking: a group room, direct messages, voice notes, files and reactions, with no account and no server of its own.
 
 > [!NOTE]
 > The broker only routes. Reactions, edits, deletes and presence are all messages, so every browser converges on the same conversation with nothing in the middle keeping state.
@@ -99,26 +99,35 @@ Dark and light themes, responsive down to a phone with iOS safe areas, and insta
 ```bash
 git clone https://github.com/kelyonn/echo.git && cd echo
 npm install
-cp .env.example .env     # your broker's WebSocket URL and credentials
-npm run dev              # http://localhost:5173
+cp .env.example .env.local   # local dev: your broker's WebSocket URL and credentials
+npm run dev                  # http://localhost:5173
 ```
+
+For local development only, `.env.local` can hold the broker settings:
 
 ```
 VITE_MQTT_BROKER_URL=wss://your-broker:8884/mqtt
 VITE_MQTT_USERNAME=...
 VITE_MQTT_PASSWORD=...
-VITE_LINKPREVIEW_API_KEY=     # optional, for link cards
 ```
+
+Vite compiles every `VITE_*` value into the JavaScript it ships, so a deployed build never reads them. In production the browser asks [`api/broker.js`](api/broker.js) for the broker settings at runtime, and link previews go through [`api/preview.js`](api/preview.js), which keeps the linkpreview.net key on the server.
 
 The HiveMQ Cloud free tier works as is: use its WebSocket endpoint, port 8884, path `/mqtt`.
 
 ## Ship it
 
-```bash
-npm run build      # static files in dist/
+Deploy to Vercel, which serves the static build and the two functions in `api/`. Set these as server-side environment variables, never with a `VITE_` prefix:
+
+```
+MQTT_BROKER_URL=wss://your-broker:8884/mqtt
+MQTT_USERNAME=...
+MQTT_PASSWORD=...
+LINKPREVIEW_API_KEY=...          # optional, for link cards
+ECHO_ALLOWED_ORIGINS=https://your-app.vercel.app
 ```
 
-Any static host will do. Serve it over HTTPS, which the PWA and browser notifications require.
+Anyone who can load the app can still connect to the broker, so give the broker account access to Echo's topics only. Serve it over HTTPS, which the PWA and browser notifications require.
 
 | Command | |
 |---|---|
