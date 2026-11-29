@@ -30,6 +30,10 @@
   </tr>
 </table>
 
+<p align="center">
+  <img src="docs/readme/demo.gif" width="100%" alt="Two browsers chatting through Echo in real time, each message appearing on the other screen.">
+</p>
+
 ## Overview
 
 Echo is a chat app that needs no backend at all. Pick a username and start talking: a group room, direct messages, voice notes, files and reactions, with no account and no server of its own.
