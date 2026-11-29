@@ -10,6 +10,25 @@ function getStableClientId() {
   return id;
 }
 
+// Broker settings come from /api/broker at runtime instead of VITE_* build
+// variables, which Vite would inline into the public bundle. For local
+// development without the API, VITE_MQTT_* in .env.local still works.
+async function loadBrokerConfig() {
+  if (import.meta.env.DEV) {
+    const local = {
+      url: (import.meta.env.VITE_MQTT_BROKER_URL || '').trim(),
+      username: (import.meta.env.VITE_MQTT_USERNAME || '').trim(),
+      password: (import.meta.env.VITE_MQTT_PASSWORD || '').trim(),
+    };
+    if (local.url && local.username && local.password) return local;
+  }
+  const res = await fetch('/api/broker', { cache: 'no-store' });
+  if (!res.ok) throw new Error(`Chat server is not configured (${res.status}).`);
+  const cfg = await res.json();
+  if (!cfg.url || !cfg.username || !cfg.password) throw new Error('Chat server is not configured.');
+  return cfg;
+}
+
 const MqttContext = createContext(null);
 
 export const MqttProvider = ({ children }) => {
@@ -18,17 +37,16 @@ export const MqttProvider = ({ children }) => {
   const [error, setError]   = useState(null);
   const clientRef           = useRef(null);
 
-  const connect = useCallback((username) => {
-    const mqttUrl      = (import.meta.env.VITE_MQTT_BROKER_URL || import.meta.env.VITE_MQTT_URL || '').trim();
-    const mqttUsername = (import.meta.env.VITE_MQTT_USERNAME || '').trim();
-    const mqttPassword = (import.meta.env.VITE_MQTT_PASSWORD || '').trim();
-
-    if (!mqttUrl || !mqttUsername || !mqttPassword) {
-      const err = new Error('MQTT environment variables are not set.');
+  const connect = useCallback(async (username) => {
+    let cfg;
+    try {
+      cfg = await loadBrokerConfig();
+    } catch (err) {
       setError(err);
       setStatus('error');
-      return Promise.reject(err);
+      throw err;
     }
+    const { url: mqttUrl, username: mqttUsername, password: mqttPassword } = cfg;
 
     if (clientRef.current) {
       clientRef.current.end(true);

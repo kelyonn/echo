@@ -9,13 +9,8 @@ export const isValidUrl = (string) => {
 
 export const getUrlPreview = async (url) => {
   try {
-    const apiKey = import.meta.env.VITE_LINKPREVIEW_API_KEY;
-    if (!apiKey) {
-      return null;
-    }
-    const response = await fetch(
-      `https://api.linkpreview.net/?key=${apiKey}&q=${encodeURIComponent(url)}`
-    );
+    const response = await fetch(`/api/preview?q=${encodeURIComponent(url)}`);
+    if (response.status !== 200) return null;
     const data = await response.json();
     return {
       title: data.title,
@@ -27,4 +22,4 @@ export const getUrlPreview = async (url) => {
     console.error('Error fetching URL preview:', error);
     return null;
   }
-}; 
+};
