@@ -177,7 +177,9 @@ export function loadTofuStore() {
 }
 
 export function saveTofuStore(store) {
-  try { localStorage.setItem('echo_tofu', JSON.stringify(store)); } catch {}
+  try { localStorage.setItem('echo_tofu', JSON.stringify(store)); } catch {
+    // Storage blocked: keys are re-learned on first contact next session.
+  }
 }
 
 /** Returns 'new' | 'trusted' | 'conflict' */

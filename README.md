@@ -78,7 +78,11 @@ Reactions, pins, replies, edits and deletes are messages too, broadcast to every
 ```
 Browser ── React (Vite)
             ├─ MqttContext ───── WSS (TLS) ─────►  MQTT broker
-            ├─ ChatPage    all UI state and message handling
+            ├─ ChatPage    chat state, incoming messages, the composer
+            │   ├─ chat/MessageItem   one message: bubble, toolbar, editor, receipts
+            │   ├─ chat/Sidebar       chats, profile, sign-out
+            │   └─ chat/ImageGallery  the lightbox
+            ├─ utils/chat  parsing, local history, labels (unit-tested)
             └─ ToastContext
 ```
 

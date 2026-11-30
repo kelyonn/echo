@@ -1,263 +1,32 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowUp, Check, CheckCheck, ChevronDown, ChevronLeft, ChevronRight,
-  Edit3, Eye, EyeOff, Film, LogOut, MapPin, Menu, Mic, Moon,
-  Paperclip, Pin, Plus, RefreshCw, Reply, Search,
-  Sun, Timer, Trash2, Volume2, VolumeX, X, Smile,
+  ArrowUp, ChevronDown, Eye, Film, MapPin, Menu, Paperclip, Pin, Reply, Search, Timer, Volume2, VolumeX, X,
 } from 'lucide-react';
 import { useDropzone } from 'react-dropzone';
-import { marked } from 'marked';
-import DOMPurify from 'dompurify';
 import { useMqtt } from '../context/MqttContext';
 import { useToast } from '../context/ToastContext';
-import { formatMessage, parseMessage } from '../utils/messageFormatter';
+import { formatMessage } from '../utils/messageFormatter';
 import { getLocation } from '../utils/location';
 import { isValidUrl, getUrlPreview } from '../utils/url';
 import {
   isSameOneToOneTopic,
   normalizeUsername,
   parseOneToOneTopic,
-  normalizeOneToOneTopic,
 } from '../utils/topic';
 import FileUpload from './FileUpload';
 import EmojiPickerButton from './EmojiPickerButton';
 import MessageSearch from './MessageSearch';
-import MessageReactions from './MessageReactions';
-import EnhancedFilePreview from './EnhancedFilePreview';
-import LocationShare from './LocationShare';
 import UrlPreview from './UrlPreview';
 import AddChatFormModal from './Form/AddChatFormModal';
 import VoiceRecorder from './VoiceRecorder';
 import GifPicker from './GifPicker';
 
-// ─── Helpers ─────────────────────────────────────────────────────────────────
-
-const AVATAR_COLORS = [
-  { bg: 'rgba(30,58,138,0.14)',  text: '#1e3a8a' },
-  { bg: 'rgba(13,110,74,0.14)',  text: '#0d6e4a' },
-  { bg: 'rgba(109,30,138,0.14)', text: '#6d1e8a' },
-  { bg: 'rgba(138,61,30,0.14)',  text: '#8a3d1e' },
-  { bg: 'rgba(30,106,138,0.14)', text: '#1e6a8a' },
-  { bg: 'rgba(138,110,30,0.14)', text: '#8a6e1e' },
-];
-
-function getAvatarColor(user) {
-  let h = 0;
-  for (let i = 0; i < user.length; i++) h = user.charCodeAt(i) + ((h << 5) - h);
-  return AVATAR_COLORS[Math.abs(h) % AVATAR_COLORS.length];
-}
-
-function Avatar({ user, size = 32 }) {
-  const c = getAvatarColor(user);
-  return (
-    <div
-      style={{
-        width: size, height: size, borderRadius: '50%',
-        background: c.bg, color: c.text,
-        display: 'flex', alignItems: 'center', justifyContent: 'center',
-        fontWeight: 600, fontSize: size * 0.38, flexShrink: 0,
-        border: `1.5px solid ${c.text}44`,
-        fontFamily: "'DM Sans', sans-serif",
-      }}
-    >
-      {user[0].toUpperCase()}
-    </div>
-  );
-}
-
-function formatChatLabel(topic, username) {
-  const parsed = parseOneToOneTopic(topic);
-  if (!parsed) return topic;
-  const me = normalizeUsername(username);
-  return normalizeUsername(parsed.userA) === me ? parsed.userB : parsed.userA;
-}
-
-function nowTime() {
-  const n = new Date();
-  return `${n.getHours().toString().padStart(2, '0')}:${n.getMinutes().toString().padStart(2, '0')}`;
-}
-
-function safeParse(raw) {
-  try {
-    const msg = parseMessage(raw);
-    // Old builds sent DMs with content:'[Encrypted]' + an encrypted field.
-    // We no longer have the decrypt key, so show a helpful fallback instead.
-    if (msg.content === '[Encrypted]' || msg.encrypted) {
-      return {
-        ...msg,
-        content: 'Message from an outdated client. Ask them to hard-refresh (Ctrl+Shift+R / Cmd+Shift+R).',
-        encrypted: undefined,
-      };
-    }
-    return msg;
-  } catch {
-    return {
-      id: `msg_${Date.now()}_${Math.random().toString(16).slice(2)}`,
-      type: 'text',
-      content: raw,
-      sender: 'system',
-      timestamp: new Date().toISOString(),
-    };
-  }
-}
-
-const LS_PREFIX = 'echo_msgs_';
-const MAX_STORED = 200;
-
-function lsLoad(topic) {
-  try {
-    const raw = localStorage.getItem(LS_PREFIX + topic);
-    return raw ? JSON.parse(raw) : null;
-  } catch { return null; }
-}
-
-function lsSave(topic, msgs) {
-  try {
-    // Never persist system messages — they're transient presence/event notices
-    const toStore = msgs.filter(m => m.sender !== 'system').slice(-MAX_STORED);
-    localStorage.setItem(LS_PREFIX + topic, JSON.stringify(toStore));
-  } catch {}
-}
-
-// ─── Date divider helper ──────────────────────────────────────────────────────
-
-function formatDateDivider(ts) {
-  const d    = new Date(ts);
-  const now  = new Date();
-  const yest = new Date(now);
-  yest.setDate(now.getDate() - 1);
-  if (d.toDateString() === now.toDateString())  return 'Today';
-  if (d.toDateString() === yest.toDateString()) return 'Yesterday';
-  return d.toLocaleDateString([], {
-    month: 'short', day: 'numeric',
-    ...(d.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}),
-  });
-}
-
-// ─── Markdown renderer ────────────────────────────────────────────────────────
-
-marked.setOptions({ breaks: true, gfm: true });
-
-function MarkdownText({ text }) {
-  // Highlight @mentions before markdown processing
-  const processed = (text || '').replace(/@(\w+)/g, '<span class="md-mention">@$1</span>');
-  const html = DOMPurify.sanitize(marked.parse(processed), {
-    ADD_TAGS: ['span'],
-    ADD_ATTR: ['class'],
-  });
-  return (
-    <div
-      className="md-content"
-      // eslint-disable-next-line react/no-danger
-      dangerouslySetInnerHTML={{ __html: html }}
-      style={{ margin: 0 }}
-    />
-  );
-}
-
-// ─── Slash commands ────────────────────────────────────────────────────────────
-
-const SLASH_CMDS = [
-  { cmd: 'me',    args: '<action>', desc: 'Broadcast an action' },
-  { cmd: 'shrug', args: '',         desc: 'Send ¯\\_(ツ)_/¯' },
-  { cmd: 'clear', args: '',         desc: 'Clear chat history' },
-  { cmd: 'help',  args: '',         desc: 'Show all commands' },
-];
-
-// ─── Disappearing message options ────────────────────────────────────────────
-
-const EXPIRY_OPTIONS = [
-  { label: 'Off', ms: 0 },
-  { label: '30s', ms: 30_000 },
-  { label: '5m',  ms: 5 * 60_000 },
-  { label: '1h',  ms: 60 * 60_000 },
-  { label: '24h', ms: 24 * 60 * 60_000 },
-];
-
-// ─── IconBtn ─────────────────────────────────────────────────────────────────
-
-function IconBtn({ onClick, title, children, dark, active = false, style = {} }) {
-  const [hovered, setHovered] = useState(false);
-  return (
-    <button
-      type="button"
-      title={title}
-      aria-label={title}
-      onClick={onClick}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
-      style={{
-        width: 36, height: 36, borderRadius: '50%',
-        border: dark
-          ? (active || hovered ? '1px solid rgba(255,255,255,0.2)' : '1px solid rgba(255,255,255,0.1)')
-          : (active || hovered ? '1px solid rgba(255,255,255,0.8)' : '1px solid rgba(255,255,255,0.55)'),
-        background: dark
-          ? (hovered ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.07)')
-          : (hovered ? 'rgba(255,255,255,0.75)' : 'rgba(255,255,255,0.5)'),
-        backdropFilter: 'blur(8px)',
-        WebkitBackdropFilter: 'blur(8px)',
-        cursor: 'pointer',
-        display: 'flex', alignItems: 'center', justifyContent: 'center',
-        flexShrink: 0,
-        transition: 'all 0.18s ease',
-        outline: 'none',
-        color: dark ? 'rgba(238,242,255,0.6)' : 'rgba(17,24,39,0.55)',
-        ...style,
-      }}
-    >
-      {children}
-    </button>
-  );
-}
-
-// ─── ActionIconBtn (message hover toolbar) ───────────────────────────────────
-
-function ActionIconBtn({ onClick, title, children, danger = false, active = false }) {
-  const [hovered, setHovered] = useState(false);
-  return (
-    <button
-      type="button"
-      title={title}
-      onClick={onClick}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
-      style={{
-        width: 26, height: 26, borderRadius: 6, border: 'none',
-        background: hovered
-          ? (danger ? 'rgba(239,68,68,0.14)' : 'rgba(96,165,250,0.13)')
-          : 'transparent',
-        cursor: 'pointer', outline: 'none',
-        display: 'flex', alignItems: 'center', justifyContent: 'center',
-        color: danger
-          ? (hovered ? '#ef4444' : 'inherit')
-          : (active ? '#60a5fa' : 'inherit'),
-        transition: 'all 0.12s ease',
-        flexShrink: 0,
-      }}
-    >
-      {children}
-    </button>
-  );
-}
-
-// ─── Component ───────────────────────────────────────────────────────────────
-
-// Simple beep for incoming messages (WebAudio, no asset needed)
-function playNotificationSound() {
-  try {
-    const ctx  = new (window.AudioContext || window.webkitAudioContext)();
-    const osc  = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.frequency.value = 880;
-    osc.type = 'sine';
-    gain.gain.setValueAtTime(0.08, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
-    osc.start(ctx.currentTime);
-    osc.stop(ctx.currentTime + 0.35);
-  } catch {}
-}
+import { chatTheme } from './chat/theme';
+import { Avatar, IconBtn } from './chat/primitives';
+import MessageItem from './chat/MessageItem';
+import Sidebar from './chat/Sidebar';
+import ImageGallery from './chat/ImageGallery';
+import { EXPIRY_OPTIONS, LS_PREFIX, SLASH_CMDS, formatChatLabel, lsLoad, lsSave, playNotificationSound, safeParse } from '../utils/chat';
 
 export default function ChatPage({ username = 'me', dark = false, onToggleDark, onSignOut }) {
   const { client, status } = useMqtt();
@@ -1074,27 +843,7 @@ export default function ChatPage({ username = 'me', dark = false, onToggleDark, 
   };
 
   // ── Theme tokens ────────────────────────────────────────────────────────────
-  const bg = dark
-    ? 'linear-gradient(145deg, #070b12 0%, #090e18 50%, #07100e 100%)'
-    : 'linear-gradient(145deg, #dce8f5 0%, #e8e0f8 50%, #d4eee4 100%)';
-
-  const glassPanel = dark
-    ? { background: 'rgba(8,14,24,0.72)', border: '1px solid rgba(255,255,255,0.08)' }
-    : { background: 'rgba(255,255,255,0.52)', border: '1px solid rgba(255,255,255,0.72)' };
-
-  const glassSurface = dark
-    ? { background: 'rgba(10,16,26,0.65)', border: '1px solid rgba(255,255,255,0.09)' }
-    : { background: 'rgba(255,255,255,0.6)', border: '1px solid rgba(255,255,255,0.78)' };
-
-  const textPrimary   = dark ? '#eef2ff' : '#111827';
-  const textSecondary = dark ? 'rgba(238,242,255,0.52)' : 'rgba(17,24,39,0.48)';
-  const textTertiary  = dark ? 'rgba(238,242,255,0.28)' : 'rgba(17,24,39,0.28)';
-  const dividerColor  = dark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.06)';
-
-  const myBubble = { background: 'linear-gradient(135deg, #1e4aaa, #0a5e40)', color: '#fff' };
-  const otherBubble = dark
-    ? { background: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.1)', color: textPrimary }
-    : { background: 'rgba(255,255,255,0.72)', border: '1px solid rgba(255,255,255,0.85)', color: textPrimary };
+  const { bg, glassPanel, glassSurface, textPrimary, textSecondary, textTertiary, dividerColor, myBubble, otherBubble } = chatTheme(dark);
 
   const canSend = !!(input.trim() || selectedFile);
 
@@ -1128,17 +877,6 @@ export default function ChatPage({ username = 'me', dark = false, onToggleDark, 
     [currentMessages]
   );
 
-  // Gallery keyboard navigation
-  useEffect(() => {
-    if (!galleryState) return;
-    const onKey = (e) => {
-      if (e.key === 'ArrowLeft')  setGalleryState(s => s && { ...s, index: Math.max(0, s.index - 1) });
-      if (e.key === 'ArrowRight') setGalleryState(s => s && { ...s, index: Math.min(s.images.length - 1, s.index + 1) });
-      if (e.key === 'Escape')     setGalleryState(null);
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [galleryState]);
 
   const openGallery = useCallback((file) => {
     const idx = imageMessages.findIndex(m => m.content === file.content);
@@ -1147,300 +885,41 @@ export default function ChatPage({ username = 'me', dark = false, onToggleDark, 
 
   // ── Message renderer ────────────────────────────────────────────────────────
   const renderMessage = (msg, index) => {
-    const isSelf   = msg.sender === username;
-    const isSystem = msg.sender === 'system';
-    const key      = msg.id || index;
-    const prevMsg  = currentMessages[index - 1];
-    const showAvatar = !isSelf && !isSystem && prevMsg?.sender !== msg.sender;
-    const isGrouped  = !isSelf && !isSystem && prevMsg?.sender === msg.sender;
-
-    // Date divider — show when day changes between adjacent messages
-    const showDivider = msg.timestamp && (
-      !prevMsg?.timestamp ||
-      new Date(msg.timestamp).toDateString() !== new Date(prevMsg.timestamp).toDateString()
-    );
-
-    const dateDivider = showDivider ? (
-      <div
-        key={`divider-${key}`}
-        style={{
-          display: 'flex', alignItems: 'center', gap: 12,
-          padding: '16px 0 8px',
-        }}
-      >
-        <div style={{ flex: 1, height: 1, background: dividerColor }} />
-        <span style={{
-          fontSize: 11, fontWeight: 500, color: textTertiary,
-          letterSpacing: '0.04em', whiteSpace: 'nowrap',
-          background: dark ? 'rgba(8,14,24,0.7)' : 'rgba(255,255,255,0.6)',
-          padding: '3px 10px', borderRadius: 99,
-          border: `1px solid ${dividerColor}`,
-          backdropFilter: 'blur(8px)',
-        }}>
-          {formatDateDivider(msg.timestamp)}
-        </span>
-        <div style={{ flex: 1, height: 1, background: dividerColor }} />
-      </div>
-    ) : null;
-
-    if (isSystem) {
-      return (
-        <React.Fragment key={key}>
-          {dateDivider}
-          <div style={{ textAlign: 'center', fontSize: 11, color: textTertiary, padding: '6px 0' }}>
-            {msg.content}
-          </div>
-        </React.Fragment>
-      );
-    }
-
-    const timeStr = msg.timestamp
-      ? new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-      : nowTime();
-
-    // Read receipt: double-check when we've received any message after ours in this topic
-    const lastRec = lastReceivedByTopic[activeTab?.topic] || '';
-    const isRead  = isSelf && lastRec && lastRec >= (msg.timestamp || '');
-
+    const key = msg.id || index;
     return (
-      <React.Fragment key={key}>
-        {dateDivider}
-        <div
-          id={msg.id ? `message-${msg.id}` : undefined}
-          style={{
-            display: 'flex',
-            flexDirection: isSelf ? 'row-reverse' : 'row',
-            alignItems: 'flex-end',
-            gap: 10,
-            marginTop: isGrouped ? 2 : 14,
-            position: 'relative',
-          }}
-          onMouseEnter={() => setHoveredMsgId(key)}
-          onMouseLeave={() => setHoveredMsgId(null)}
-        >
-          {!isSelf && (
-            <div style={{ width: 32, flexShrink: 0 }}>
-              {showAvatar && <Avatar user={msg.sender || '?'} size={32} />}
-            </div>
-          )}
-          <div style={{ maxWidth: isMobile ? '85%' : '62%', display: 'flex', flexDirection: 'column', alignItems: isSelf ? 'flex-end' : 'flex-start', position: 'relative' }}>
-            {showAvatar && (
-              <span style={{ fontSize: 11, fontWeight: 500, color: textTertiary, marginBottom: 4, paddingLeft: 2 }}>
-                {msg.sender}
-              </span>
-            )}
-
-            {/* Hover action toolbar */}
-            {hoveredMsgId === key && editingId !== key && msg.id && (
-              <div
-                style={{
-                  position: 'absolute',
-                  top: showAvatar ? 18 : -36,
-                  [isSelf ? 'right' : 'left']: 0,
-                  display: 'flex', gap: 2,
-                  background: dark ? 'rgba(8,14,24,0.94)' : 'rgba(255,255,255,0.96)',
-                  border: dark ? '1px solid rgba(255,255,255,0.12)' : '1px solid rgba(0,0,0,0.08)',
-                  borderRadius: 10, padding: '3px 5px',
-                  backdropFilter: 'blur(12px)', WebkitBackdropFilter: 'blur(12px)',
-                  boxShadow: '0 4px 16px rgba(0,0,0,0.15)',
-                  zIndex: 12,
-                  color: dark ? 'rgba(238,242,255,0.7)' : 'rgba(17,24,39,0.6)',
-                }}
-              >
-                <ActionIconBtn
-                  title="Reply"
-                  onClick={() => setReplyTo({ id: msg.id, sender: msg.sender, content: msg.content, type: msg.type })}
-                >
-                  <Reply size={13} />
-                </ActionIconBtn>
-                {isSelf && msg.type === 'text' && (
-                  <ActionIconBtn title="Edit" onClick={() => handleEdit(msg.id)}>
-                    <Edit3 size={13} />
-                  </ActionIconBtn>
-                )}
-                <ActionIconBtn
-                  title={pinnedMsgId === msg.id ? 'Unpin' : 'Pin'}
-                  active={pinnedMsgId === msg.id}
-                  onClick={() => handlePin(msg.id)}
-                >
-                  <Pin size={13} />
-                </ActionIconBtn>
-                {isSelf && (
-                  <ActionIconBtn title="Delete" danger onClick={() => handleDelete(msg.id)}>
-                    <Trash2 size={13} />
-                  </ActionIconBtn>
-                )}
-              </div>
-            )}
-
-            <div
-              style={{
-                ...(isSelf ? myBubble : otherBubble),
-                backdropFilter: isSelf ? 'none' : 'blur(20px) saturate(180%)',
-                WebkitBackdropFilter: isSelf ? 'none' : 'blur(20px) saturate(180%)',
-                boxShadow: isSelf
-                  ? '0 4px 20px rgba(30,80,180,0.28)'
-                  : dark ? '0 2px 12px rgba(0,0,0,0.22)' : '0 2px 12px rgba(0,0,0,0.07)',
-                padding: '10px 15px',
-                borderRadius: isSelf ? '18px 18px 4px 18px' : '18px 18px 18px 4px',
-                fontSize: 14,
-                lineHeight: 1.55,
-                wordBreak: 'break-word',
-              }}
-            >
-              {/* Reply quote strip */}
-              {msg.replyTo && (
-                <div
-                  onClick={() => msg.replyTo.id && scrollToMessage(msg.replyTo.id)}
-                  style={{
-                    borderLeft: `2px solid ${isSelf ? 'rgba(255,255,255,0.38)' : (dark ? 'rgba(96,165,250,0.5)' : 'rgba(30,74,170,0.35)')}`,
-                    paddingLeft: 8, marginBottom: 8,
-                    cursor: msg.replyTo.id ? 'pointer' : 'default',
-                    opacity: 0.8,
-                  }}
-                >
-                  <div style={{ fontSize: 11, fontWeight: 600, marginBottom: 2 }}>
-                    {msg.replyTo.sender}
-                  </div>
-                  <div style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 260, opacity: 0.75 }}>
-                    {msg.replyTo.type === 'text'
-                      ? (msg.replyTo.content || '').slice(0, 80)
-                      : `[${msg.replyTo.type}]`}
-                  </div>
-                </div>
-              )}
-
-              {/* Inline editor */}
-              {editingId === msg.id ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <textarea
-                    value={editingText}
-                    onChange={e => setEditingText(e.target.value)}
-                    onKeyDown={e => {
-                      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submitEdit(msg.id); }
-                      if (e.key === 'Escape') { setEditingId(null); setEditingText(''); }
-                    }}
-                    style={{
-                      background: 'rgba(255,255,255,0.1)',
-                      border: '1px solid rgba(255,255,255,0.28)',
-                      borderRadius: 8, padding: '6px 10px',
-                      color: 'inherit', resize: 'none',
-                      fontSize: 14, fontFamily: "'DM Sans', sans-serif",
-                      outline: 'none', width: '100%', minHeight: 60,
-                    }}
-                    // eslint-disable-next-line jsx-a11y/no-autofocus
-                    autoFocus
-                  />
-                  <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
-                    <button
-                      type="button"
-                      onClick={() => { setEditingId(null); setEditingText(''); }}
-                      style={{ fontSize: 11, padding: '4px 10px', borderRadius: 6, border: '1px solid rgba(255,255,255,0.2)', background: 'transparent', color: 'inherit', cursor: 'pointer', fontFamily: "'DM Sans', sans-serif" }}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => submitEdit(msg.id)}
-                      style={{ fontSize: 11, padding: '4px 10px', borderRadius: 6, border: 'none', background: 'rgba(255,255,255,0.22)', color: 'inherit', cursor: 'pointer', fontFamily: "'DM Sans', sans-serif" }}
-                    >
-                      Save
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  {msg.type === 'text' && <MarkdownText text={msg.content} />}
-                  {msg.type === 'file' && msg.viewOnce && msg.fileType?.startsWith('image/') ? (
-                    seenViewOnce[msg.id] ? (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '8px 0', opacity: 0.5, fontSize: 12 }}>
-                        <EyeOff size={14} />
-                        Photo opened
-                      </div>
-                    ) : (
-                      <div
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => setSeenViewOnce(prev => ({ ...prev, [msg.id]: true }))}
-                        onKeyDown={e => e.key === 'Enter' && setSeenViewOnce(prev => ({ ...prev, [msg.id]: true }))}
-                        style={{ cursor: 'pointer', position: 'relative', lineHeight: 0, borderRadius: 10, overflow: 'hidden', userSelect: 'none' }}
-                      >
-                        <img
-                          src={msg.content}
-                          alt="view once"
-                          style={{ display: 'block', maxWidth: '100%', maxHeight: 200, filter: 'blur(22px)', borderRadius: 10 }}
-                        />
-                        <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 6, background: 'rgba(0,0,0,0.22)' }}>
-                          <Eye size={22} color="#fff" />
-                          <span style={{ fontSize: 12, color: '#fff', fontWeight: 600, fontFamily: "'DM Sans', sans-serif" }}>Tap to view</span>
-                        </div>
-                      </div>
-                    )
-                  ) : msg.type === 'file' ? (
-                    <EnhancedFilePreview
-                      file={{ name: msg.fileName, type: msg.fileType || '', size: msg.fileSize || 0, content: msg.content }}
-                      dark={dark}
-                      isSelf={isSelf}
-                      onImageClick={msg.fileType?.startsWith('image/') ? openGallery : null}
-                    />
-                  ) : null}
-                  {msg.type === 'gif' && msg.gifUrl && (
-                    <div style={{ lineHeight: 0 }}>
-                      <img
-                        src={msg.gifUrl}
-                        alt={msg.content || 'GIF'}
-                        style={{ display: 'block', maxWidth: '100%', maxHeight: 260, borderRadius: 10, cursor: 'pointer' }}
-                        onClick={() => window.open(msg.gifUrl, '_blank')}
-                      />
-                      <div style={{ fontSize: 10, color: isSelf ? 'rgba(255,255,255,0.45)' : textTertiary, marginTop: 4 }}>
-                        GIF
-                      </div>
-                    </div>
-                  )}
-                  {msg.type === 'location' && <LocationShare location={msg} dark={dark} />}
-                  {msg.type === 'url' && (
-                    <UrlPreview url={msg.url} title={msg.title} description={msg.description} image={msg.image} theme={dark ? 'dark' : 'light'} />
-                  )}
-                </>
-              )}
-            </div>
-
-            {/* Timestamp + edited + expiry + read receipt */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: 4, paddingLeft: 2, paddingRight: 2 }}>
-              <span style={{ fontSize: 10, color: textTertiary }}>{timeStr}</span>
-              {msg.edited && (
-                <span style={{ fontSize: 9, color: textTertiary, fontStyle: 'italic' }}>(edited)</span>
-              )}
-              {msg.expiresAt && (
-                <span style={{ display: 'flex', alignItems: 'center', gap: 2, fontSize: 9, color: '#f59e0b' }}>
-                  <Timer size={9} />
-                </span>
-              )}
-              {msg.viewOnce && !seenViewOnce[msg.id] && (
-                <span style={{ display: 'flex', alignItems: 'center', gap: 2, fontSize: 9, color: '#a78bfa' }}>
-                  <Eye size={9} />
-                </span>
-              )}
-              {isSelf && (
-                <span style={{ color: isRead ? (dark ? '#60a5fa' : '#1e4aaa') : textTertiary, display: 'flex', alignItems: 'center' }}>
-                  {isRead ? <CheckCheck size={12} /> : <Check size={12} />}
-                </span>
-              )}
-            </div>
-
-            {msg.id && (
-              <MessageReactions
-                messageId={msg.id}
-                reactions={reactions[msg.id] || {}}
-                onReactionAdd={handleReactionAdd}
-                onReactionRemove={handleReactionRemove}
-                dark={dark}
-                username={username}
-              />
-            )}
-          </div>
-        </div>
-      </React.Fragment>
+      <MessageItem
+        key={key}
+        itemKey={key}
+        msg={msg}
+        prevMsg={currentMessages[index - 1]}
+        username={username}
+        dark={dark}
+        isMobile={isMobile}
+        dividerColor={dividerColor}
+        textTertiary={textTertiary}
+        myBubble={myBubble}
+        otherBubble={otherBubble}
+        hovered={hoveredMsgId === key}
+        onHover={setHoveredMsgId}
+        isEditing={editingId === msg.id}
+        editingText={editingText}
+        setEditingText={setEditingText}
+        onCancelEdit={() => { setEditingId(null); setEditingText(''); }}
+        submitEdit={submitEdit}
+        isPinned={pinnedMsgId === msg.id}
+        seen={!!seenViewOnce[msg.id]}
+        onSeen={(id) => setSeenViewOnce(prev => ({ ...prev, [id]: true }))}
+        lastReceived={lastReceivedByTopic[activeTab?.topic]}
+        reactions={reactions[msg.id]}
+        setReplyTo={setReplyTo}
+        handleEdit={handleEdit}
+        handlePin={handlePin}
+        handleDelete={handleDelete}
+        scrollToMessage={scrollToMessage}
+        openGallery={openGallery}
+        handleReactionAdd={handleReactionAdd}
+        handleReactionRemove={handleReactionRemove}
+      />
     );
   };
 
@@ -1450,175 +929,6 @@ export default function ChatPage({ username = 'me', dark = false, onToggleDark, 
     ? SLASH_CMDS.filter(c => c.cmd.startsWith(slashWord))
     : [];
 
-  // ── Sidebar content (shared between desktop and mobile) ────────────────────
-  const sidebarContent = (
-    <>
-      {/* Wordmark */}
-      <div style={{ padding: '20px 20px 14px', borderBottom: `1px solid ${dividerColor}` }}>
-        <div
-          style={{
-            fontFamily: "'DM Serif Display', serif",
-            fontSize: 22, fontStyle: 'italic', lineHeight: 1,
-            backgroundImage: dark
-              ? 'linear-gradient(135deg, #e0eaff 0%, #88c8f0 100%)'
-              : 'linear-gradient(135deg, #111827 0%, #1e4aaa 100%)',
-            WebkitBackgroundClip: 'text',
-            WebkitTextFillColor: 'transparent',
-            backgroundClip: 'text',
-          }}
-        >
-          Echo
-        </div>
-        <div style={{ fontSize: 10, color: textTertiary, marginTop: 4, letterSpacing: '0.06em', fontWeight: 600 }}>
-          MESH CHAT
-        </div>
-      </div>
-
-      {/* Profile row */}
-      <div
-        style={{
-          padding: '12px 16px',
-          borderBottom: `1px solid ${dividerColor}`,
-          display: 'flex', flexDirection: 'column', gap: 8,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <Avatar user={username} size={34} />
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontSize: 13, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {username}
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginTop: 2 }}>
-              <div style={{ width: 6, height: 6, borderRadius: '50%', background: statusColor, flexShrink: 0 }} />
-              <span style={{ fontSize: 11, color: textTertiary }}>{status}</span>
-            </div>
-          </div>
-          <IconBtn dark={dark} title={dark ? 'Light mode' : 'Dark mode'} onClick={onToggleDark}>
-            {dark ? <Sun size={15} /> : <Moon size={15} />}
-          </IconBtn>
-        </div>
-      </div>
-
-      {/* Chats list */}
-      <div style={{ flex: 1, overflowY: 'auto', padding: '10px 10px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '4px 8px 8px' }}>
-          <span style={{ fontSize: 10, color: textTertiary, letterSpacing: '0.08em', fontWeight: 600, textTransform: 'uppercase' }}>
-            Chats
-          </span>
-          <button
-            type="button"
-            title="New chat"
-            onClick={() => setIsAddChatOpen(true)}
-            style={{
-              width: 22, height: 22, borderRadius: '50%',
-              border: dark ? '1px solid rgba(255,255,255,0.14)' : '1px solid rgba(0,0,0,0.12)',
-              background: 'transparent',
-              cursor: 'pointer',
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              color: textTertiary,
-              transition: 'all 0.18s ease',
-            }}
-          >
-            <Plus size={13} />
-          </button>
-        </div>
-
-        {tabs.map((tab, index) => {
-          const active = activeTabIndex === index;
-          return (
-            <div
-              key={tab.topic}
-              onClick={() => {
-                setActiveTabIndex(index);
-                if (isMobile) setSidebarOpen(false);
-              }}
-              style={{
-                width: '100%',
-                display: 'flex', alignItems: 'center', gap: 10,
-                padding: '9px 12px',
-                borderRadius: 12,
-                border: active
-                  ? dark ? '1px solid rgba(148,163,184,0.18)' : '1px solid rgba(30,80,180,0.16)'
-                  : '1px solid transparent',
-                background: active
-                  ? dark ? 'rgba(96,165,250,0.1)' : 'rgba(30,80,180,0.07)'
-                  : 'transparent',
-                cursor: 'pointer',
-                marginBottom: 3,
-                transition: 'all 0.18s ease',
-                color: active ? textPrimary : textSecondary,
-              }}
-            >
-              <div style={{
-                width: 8, height: 8, borderRadius: '50%', flexShrink: 0,
-                background: active
-                  ? dark ? '#60a5fa' : '#1e4aaa'
-                  : dark ? 'rgba(255,255,255,0.18)' : 'rgba(17,24,39,0.18)',
-              }} />
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontSize: 13, fontWeight: active ? 500 : 400, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {tab.label}
-                </div>
-              </div>
-              {index > 0 && (
-                <button
-                  type="button"
-                  title="Leave chat"
-                  onClick={(e) => { e.stopPropagation(); handleDisconnectChat(tab.topic); }}
-                  style={{ background: 'none', border: 'none', cursor: 'pointer', color: textTertiary, padding: 0, lineHeight: 1, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', width: 18, height: 18, borderRadius: '50%' }}
-                >
-                  <X size={13} />
-                </button>
-              )}
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Enable notifications prompt */}
-      {'Notification' in window && Notification.permission !== 'granted' && (
-        <div style={{ padding: '0 12px 8px' }}>
-          <button
-            type="button"
-            onClick={() => Notification.requestPermission()}
-            style={{
-              width: '100%', padding: '8px 12px', borderRadius: 10,
-              border: dark ? '1px solid rgba(96,165,250,0.25)' : '1px solid rgba(30,74,170,0.2)',
-              background: dark ? 'rgba(96,165,250,0.08)' : 'rgba(30,74,170,0.06)',
-              cursor: 'pointer', fontSize: 11, fontWeight: 500,
-              color: dark ? '#60a5fa' : '#1e4aaa',
-              fontFamily: "'DM Sans', sans-serif",
-              display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
-            }}
-          >
-            <Volume2 size={12} />
-            {Notification.permission === 'denied' ? 'Notifications blocked in browser' : 'Enable notifications'}
-          </button>
-        </div>
-      )}
-
-      {/* Sign out */}
-      <div style={{ padding: '10px 12px 16px' }}>
-        <button
-          type="button"
-          onClick={onSignOut}
-          style={{
-            width: '100%', padding: '9px 12px', borderRadius: 12,
-            border: dark ? '1px solid rgba(255,255,255,0.08)' : '1px solid rgba(0,0,0,0.08)',
-            background: 'transparent', cursor: 'pointer',
-            fontSize: 12, color: textTertiary,
-            fontFamily: "'DM Sans', sans-serif",
-            transition: 'all 0.2s ease', textAlign: 'left',
-            letterSpacing: '0.01em',
-            display: 'flex', alignItems: 'center', gap: 8,
-          }}
-        >
-          <LogOut size={13} />
-          Sign out
-        </button>
-      </div>
-    </>
-  );
 
   // ── Render ─────────────────────────────────────────────────────────────────
   return (
@@ -1692,7 +1002,23 @@ export default function ChatPage({ username = 'me', dark = false, onToggleDark, 
             }),
           }}
         >
-          {sidebarContent}
+          <Sidebar
+            username={username}
+            status={status}
+            statusColor={statusColor}
+            dark={dark}
+            onToggleDark={onToggleDark}
+            onSignOut={onSignOut}
+            tabs={tabs}
+            activeTabIndex={activeTabIndex}
+            onSelectChat={(index) => { setActiveTabIndex(index); if (isMobile) setSidebarOpen(false); }}
+            onNewChat={() => setIsAddChatOpen(true)}
+            onLeaveChat={handleDisconnectChat}
+            dividerColor={dividerColor}
+            textPrimary={textPrimary}
+            textSecondary={textSecondary}
+            textTertiary={textTertiary}
+          />
         </aside>
       )}
 
@@ -2312,123 +1638,7 @@ export default function ChatPage({ username = 'me', dark = false, onToggleDark, 
       )}
 
       {/* ── Image gallery lightbox ────────────────────────────────────── */}
-      {galleryState && (() => {
-        const { images, index } = galleryState;
-        const current = images[index];
-        if (!current) return null;
-        return (
-          <div
-            onClick={() => setGalleryState(null)}
-            style={{
-              position: 'fixed', inset: 0, zIndex: 9999,
-              background: 'rgba(0,0,0,0.93)',
-              backdropFilter: 'blur(16px)', WebkitBackdropFilter: 'blur(16px)',
-              display: 'flex', flexDirection: 'column',
-              alignItems: 'center', justifyContent: 'center',
-              cursor: 'zoom-out',
-            }}
-          >
-            {/* Top bar */}
-            <div
-              onClick={e => e.stopPropagation()}
-              style={{
-                position: 'absolute', top: 0, left: 0, right: 0,
-                display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                padding: '14px 20px',
-                background: 'linear-gradient(to bottom, rgba(0,0,0,0.6), transparent)',
-              }}
-            >
-              <span style={{ fontSize: 12, color: 'rgba(255,255,255,0.55)', fontFamily: "'DM Sans', sans-serif" }}>
-                {index + 1} / {images.length}
-              </span>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button
-                  type="button"
-                  title="Download"
-                  onClick={() => { const a = document.createElement('a'); a.href = current.content; a.download = current.fileName || 'image'; a.click(); }}
-                  style={{ width: 36, height: 36, borderRadius: '50%', border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(255,255,255,0.1)', backdropFilter: 'blur(8px)', color: '#fff', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', outline: 'none' }}
-                >
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                </button>
-                <button
-                  type="button"
-                  title="Close"
-                  onClick={() => setGalleryState(null)}
-                  style={{ width: 36, height: 36, borderRadius: '50%', border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(255,255,255,0.1)', backdropFilter: 'blur(8px)', color: '#fff', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', outline: 'none' }}
-                >
-                  <X size={16} />
-                </button>
-              </div>
-            </div>
-
-            {/* Prev arrow */}
-            {index > 0 && (
-              <button
-                type="button"
-                onClick={e => { e.stopPropagation(); setGalleryState(s => ({ ...s, index: s.index - 1 })); }}
-                style={{ position: 'absolute', left: 16, top: '50%', transform: 'translateY(-50%)', width: 44, height: 44, borderRadius: '50%', border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(255,255,255,0.1)', backdropFilter: 'blur(8px)', color: '#fff', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', outline: 'none', zIndex: 1 }}
-              >
-                <ChevronLeft size={20} />
-              </button>
-            )}
-
-            {/* Image */}
-            <img
-              src={current.content}
-              alt={current.fileName || ''}
-              onClick={e => e.stopPropagation()}
-              style={{ maxWidth: '84vw', maxHeight: '76vh', objectFit: 'contain', borderRadius: 10, boxShadow: '0 24px 80px rgba(0,0,0,0.6)', userSelect: 'none' }}
-            />
-
-            {/* Next arrow */}
-            {index < images.length - 1 && (
-              <button
-                type="button"
-                onClick={e => { e.stopPropagation(); setGalleryState(s => ({ ...s, index: s.index + 1 })); }}
-                style={{ position: 'absolute', right: 16, top: '50%', transform: 'translateY(-50%)', width: 44, height: 44, borderRadius: '50%', border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(255,255,255,0.1)', backdropFilter: 'blur(8px)', color: '#fff', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', outline: 'none', zIndex: 1 }}
-              >
-                <ChevronRight size={20} />
-              </button>
-            )}
-
-            {/* Thumbnail strip */}
-            {images.length > 1 && (
-              <div
-                onClick={e => e.stopPropagation()}
-                style={{
-                  position: 'absolute', bottom: 0, left: 0, right: 0,
-                  display: 'flex', justifyContent: 'center', gap: 6,
-                  padding: '14px 20px',
-                  background: 'linear-gradient(to top, rgba(0,0,0,0.6), transparent)',
-                  overflowX: 'auto',
-                }}
-              >
-                {images.map((img, i) => (
-                  <button
-                    key={img.id || i}
-                    type="button"
-                    onClick={() => setGalleryState(s => ({ ...s, index: i }))}
-                    style={{
-                      width: 44, height: 44, borderRadius: 8, overflow: 'hidden',
-                      border: i === index ? '2px solid rgba(255,255,255,0.9)' : '2px solid transparent',
-                      padding: 0, cursor: 'pointer', flexShrink: 0,
-                      opacity: i === index ? 1 : 0.55,
-                      transition: 'all 0.15s ease',
-                    }}
-                  >
-                    <img src={img.content} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {/* Caption */}
-            <div style={{ position: 'absolute', bottom: images.length > 1 ? 80 : 20, left: '50%', transform: 'translateX(-50%)', fontSize: 12, color: 'rgba(255,255,255,0.4)', fontFamily: "'DM Sans', sans-serif", whiteSpace: 'nowrap' }}>
-              {current.fileName}
-            </div>
-          </div>
-        );
-      })()}
+      {galleryState && <ImageGallery state={galleryState} setState={setGalleryState} />}
 
       {/* ── Search modal ───────────────────────────────────────────────── */}
       {isSearchOpen && (
