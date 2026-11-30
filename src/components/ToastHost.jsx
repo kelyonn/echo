@@ -51,7 +51,6 @@ export default function ToastHost() {
     >
       {toasts.map((toast) => {
         const s = (STATUS[toast.status] || STATUS.info)[dark ? 'dark' : 'light'];
-        const textPrimary = dark ? '#eef2ff' : '#111827';
         return (
           <div
             key={toast.id}

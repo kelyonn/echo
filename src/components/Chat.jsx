@@ -95,8 +95,6 @@ const Chat = ({ username, client, topicMqtt, dark = false, onToggleDark }) => {
     }
   };
 
-  const currentTheme = themeColors[theme];
-
   useEffect(() => {
     const storedTheme = localStorage.getItem('chatTheme');
     if (storedTheme && themeColors[storedTheme]) {

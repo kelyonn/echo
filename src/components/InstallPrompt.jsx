@@ -57,7 +57,6 @@ export default function InstallPrompt({ dark = false }) {
   const border = dark ? 'rgba(255,255,255,0.12)'   : 'rgba(30,74,170,0.18)';
   const text   = dark ? '#eef2ff'                   : '#111827';
   const sub    = dark ? 'rgba(238,242,255,0.52)'   : 'rgba(17,24,39,0.52)';
-  const accent = dark ? '#60a5fa'                   : '#1e4aaa';
 
   return (
     <div

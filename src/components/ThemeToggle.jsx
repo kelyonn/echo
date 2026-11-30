@@ -15,7 +15,7 @@ const ThemeToggle = () => {
     else root.classList.remove('dark');
     try {
       localStorage.setItem('theme', theme);
-    } catch (e) {}
+    } catch { /* storage blocked: theme still applies for this session */ }
   }, [theme]);
 
   const toggle = () => setTheme((t) => (t === 'light' ? 'dark' : 'light'));

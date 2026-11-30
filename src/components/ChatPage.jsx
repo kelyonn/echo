@@ -49,7 +49,7 @@ export default function ChatPage({ username = 'me', dark = false, onToggleDark, 
   const [reactions, setReactions]       = useState({});
 
   // ── New state ──────────────────────────────────────────────────────────────
-  const [isAtBottom, setIsAtBottom]   = useState(true);
+  const [, setIsAtBottom]             = useState(true); // value unused; the ref drives scrolling, the setter forces a re-render
   const [unseenCount, setUnseenCount] = useState(0);
   const [typingUsers, setTypingUsers] = useState({}); // { topic: Set<string> }
 
@@ -243,13 +243,13 @@ export default function ChatPage({ username = 'me', dark = false, onToggleDark, 
   // ── Subscribe to typing channel for general room ──────────────────────────
   useEffect(() => {
     if (!client) return;
-    try { client.subscribe('chat/__typing'); } catch {}
+    try { client.subscribe('chat/__typing'); } catch { /* not connected yet; resubscribed on connect */ }
   }, [client]);
 
 
   // ── Persist muted topics ──────────────────────────────────────────────────
   useEffect(() => {
-    try { localStorage.setItem('echo_muted', JSON.stringify([...mutedTopics])); } catch {}
+    try { localStorage.setItem('echo_muted', JSON.stringify([...mutedTopics])); } catch { /* storage full or blocked: keep in memory */ }
   }, [mutedTopics]);
 
   // ── MQTT message handler ──────────────────────────────────────────────────
@@ -301,7 +301,7 @@ export default function ChatPage({ username = 'me', dark = false, onToggleDark, 
               }, 4000);
             }
           }
-        } catch {}
+        } catch { /* malformed control message: ignore */ }
         return;
       }
 
@@ -325,7 +325,7 @@ export default function ChatPage({ username = 'me', dark = false, onToggleDark, 
               return { ...prev, [chatTopic]: s };
             });
           }, 3000);
-        } catch {}
+        } catch { /* malformed control message: ignore */ }
         return;
       }
 
@@ -341,7 +341,7 @@ export default function ChatPage({ username = 'me', dark = false, onToggleDark, 
         if (participants.includes(normalizedMe)) {
           const normalizedTopic = parsed.normalized;
           // Subscribe BEFORE updating state — broker handles duplicate subscribes fine
-          try { client.subscribe(normalizedTopic, { qos: 1 }); } catch {}
+          try { client.subscribe(normalizedTopic, { qos: 1 }); } catch { /* offline: subscribed again on reconnect */ }
           setChats((prev) => {
             if (prev.some((c) => c.name === normalizedTopic)) return prev;
             return [...prev, { name: normalizedTopic }];
@@ -460,7 +460,7 @@ export default function ChatPage({ username = 'me', dark = false, onToggleDark, 
               const chatLabel = targetTopic === 'chat'
                 ? '#general'
                 : formatChatLabel(targetTopic, username);
-              const n = new Notification(`${parsedMsg.sender}`, {
+              const n = new Notification(`${parsedMsg.sender} in ${chatLabel}`, {
                 body: parsedMsg.type === 'text'
                   ? (parsedMsg.content || '').substring(0, 100)
                   : `Sent a ${parsedMsg.type}`,
@@ -520,7 +520,7 @@ export default function ChatPage({ username = 'me', dark = false, onToggleDark, 
   // ── Persist pinned messages ───────────────────────────────────────────────
   useEffect(() => {
     try { localStorage.setItem('echo_pins', JSON.stringify(pinnedByTopic)); }
-    catch {}
+    catch { /* storage full or blocked: keep in memory */ }
   }, [pinnedByTopic]);
 
   // ── Drag-anywhere file drop ───────────────────────────────────────────────
@@ -576,7 +576,7 @@ export default function ChatPage({ username = 'me', dark = false, onToggleDark, 
             `${activeTab.topic}/__typing`,
             JSON.stringify({ user: username })
           );
-        } catch {}
+        } catch { /* best effort: publish fails while offline */ }
       }
     }
   };
@@ -697,7 +697,7 @@ export default function ChatPage({ username = 'me', dark = false, onToggleDark, 
 
   const handleDisconnectChat = (topic) => {
     const tabIdx = tabs.findIndex(t => t.topic === topic);
-    try { client.unsubscribe(topic); } catch {}
+    try { client.unsubscribe(topic); } catch { /* already disconnected */ }
     // Clear messages from state and localStorage so the chat doesn't resurrect on reload
     setMessagesByTopic(prev => {
       const { [topic]: _, ...rest } = prev;
